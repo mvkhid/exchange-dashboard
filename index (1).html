@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Дашборд обменника</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--tg-theme-bg-color, #0f0f0f);
+      color: var(--tg-theme-text-color, #ffffff);
+      padding: 16px;
+      min-height: 100vh;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    .header h1 { font-size: 18px; font-weight: 600; }
+    .refresh-btn {
+      background: none;
+      border: 1px solid rgba(255,255,255,0.2);
+      color: inherit;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .metric {
+      background: rgba(255,255,255,0.06);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .metric-label {
+      font-size: 11px;
+      opacity: 0.5;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .metric-value {
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .metric-sub {
+      font-size: 11px;
+      opacity: 0.4;
+      margin-top: 3px;
+    }
+    .metric-value.green { color: #4ade80; }
+    .section {
+      background: rgba(255,255,255,0.04);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .section-title {
+      font-size: 12px;
+      opacity: 0.4;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 14px;
+    }
+    .chart-wrap {
+      position: relative;
+      height: 160px;
+    }
+    .client-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+    .client-row:last-child { border-bottom: none; }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(99,179,237,0.2);
+      color: #63b3ed;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .client-name { font-size: 14px; flex: 1; }
+    .client-amount { font-size: 13px; opacity: 0.7; }
+    .exchange-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      font-size: 13px;
+    }
+    .exchange-row:last-child { border-bottom: none; }
+    .exchange-date { opacity: 0.4; font-size: 12px; }
+    .exchange-amount { font-weight: 500; }
+    .loader {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 60vh;
+      font-size: 14px;
+      opacity: 0.5;
+    }
+    .error {
+      text-align: center;
+      padding: 40px 20px;
+      opacity: 0.6;
+      font-size: 14px;
+    }
+    .tab-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .tab {
+      flex: 1;
+      padding: 8px;
+      border-radius: 8px;
+      border: none;
+      background: rgba(255,255,255,0.06);
+      color: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      opacity: 0.5;
+    }
+    .tab.active {
+      background: rgba(99,179,237,0.2);
+      color: #63b3ed;
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+
+<div id="app">
+  <div class="loader">Загрузка...</div>
+</div>
+
+<script>
+// ========================================
+// ВСТАВЬ URL СВОЕГО ВОРКЕРА
+// ========================================
+const WORKER_URL = "https://dashboard-worker.mgmdgdjiev1.workers.dev";
+// ========================================
+
+const tg = window.Telegram.WebApp;
+tg.expand();
+tg.ready();
+
+let data = null;
+let activeTab = "overview";
+
+async function init() {
+  try {
+    // Авторизация
+    const authRes = await fetch(`${WORKER_URL}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ initData: tg.initData }),
+    });
+    const auth = await authRes.json();
+    if (!auth.ok) {
+      document.getElementById("app").innerHTML = `<div class="error">⛔ Нет доступа</div>`;
+      return;
+    }
+
+    // Данные
+    const res = await fetch(`${WORKER_URL}/api/dashboard`, {
+      headers: { "x-init-data": tg.initData },
+    });
+    data = await res.json();
+    render();
+  } catch (e) {
+    document.getElementById("app").innerHTML = `<div class="error">Ошибка загрузки<br>${e.message}</div>`;
+  }
+}
+
+function fmt(n) {
+  if (!n) return "0";
+  if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+  if (n >= 1000) return (n / 1000).toFixed(0) + "K";
+  return n.toLocaleString("ru");
+}
+
+function initials(name) {
+  return name.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2);
+}
+
+function fmtDate(d) {
+  if (!d) return "—";
+  return new Date(d).toLocaleDateString("ru", { day: "numeric", month: "short" });
+}
+
+function render() {
+  const { monthly, clients, exchanges } = data;
+
+  // Считаем итоги
+  const totalRevenue = monthly.reduce((s, m) => s + (m.revenue || 0), 0);
+  const totalProfit = monthly.reduce((s, m) => s + (m.profit || 0), 0);
+  const totalCNY = monthly.reduce((s, m) => s + (m.cny || 0), 0);
+  const lastMonth = monthly[monthly.length - 1] || {};
+
+  document.getElementById("app").innerHTML = `
+    <div class="header">
+      <h1>Обменник</h1>
+      <button class="refresh-btn" onclick="location.reload()">↻ обновить</button>
+    </div>
+
+    <div class="tab-bar">
+      <button class="tab ${activeTab === "overview" ? "active" : ""}" onclick="switchTab('overview')">Обзор</button>
+      <button class="tab ${activeTab === "clients" ? "active" : ""}" onclick="switchTab('clients')">Клиенты</button>
+      <button class="tab ${activeTab === "history" ? "active" : ""}" onclick="switchTab('history')">Сделки</button>
+    </div>
+
+    ${activeTab === "overview" ? renderOverview(monthly, totalRevenue, totalProfit, totalCNY, lastMonth) : ""}
+    ${activeTab === "clients" ? renderClients(clients) : ""}
+    ${activeTab === "history" ? renderHistory(exchanges) : ""}
+  `;
+
+  if (activeTab === "overview") drawCharts(monthly);
+}
+
+function renderOverview(monthly, totalRevenue, totalProfit, totalCNY, lastMonth) {
+  return `
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-label">Оборот всего</div>
+        <div class="metric-value">₽${fmt(totalRevenue)}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Прибыль всего</div>
+        <div class="metric-value green">₽${fmt(totalProfit)}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">CNY всего</div>
+        <div class="metric-value">¥${fmt(totalCNY)}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">${lastMonth.month || "Текущий"}</div>
+        <div class="metric-value green">₽${fmt(lastMonth.profit)}</div>
+        <div class="metric-sub">прибыль месяца</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Оборот по месяцам (₽)</div>
+      <div class="chart-wrap"><canvas id="chartRevenue" role="img" aria-label="Оборот по месяцам"></canvas></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Прибыль по месяцам (₽)</div>
+      <div class="chart-wrap"><canvas id="chartProfit" role="img" aria-label="Прибыль по месяцам"></canvas></div>
+    </div>
+  `;
+}
+
+function renderClients(clients) {
+  const sorted = [...clients].sort((a, b) => (b.total || 0) - (a.total || 0));
+  const max = sorted[0]?.total || 1;
+  return `
+    <div class="section">
+      <div class="section-title">Топ клиентов по объёму</div>
+      ${sorted.map(c => `
+        <div class="client-row">
+          <div class="avatar">${initials(c.name)}</div>
+          <div style="flex:1">
+            <div class="client-name">${c.name}</div>
+            <div style="height:3px;background:rgba(255,255,255,0.1);border-radius:2px;margin-top:4px">
+              <div style="height:3px;width:${Math.round((c.total/max)*100)}%;background:#63b3ed;border-radius:2px"></div>
+            </div>
+          </div>
+          <div class="client-amount">¥${fmt(c.total)}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderHistory(exchanges) {
+  return `
+    <div class="section">
+      <div class="section-title">Последние 20 сделок</div>
+      ${exchanges.map(e => `
+        <div class="exchange-row">
+          <span class="exchange-date">${fmtDate(e.date)}</span>
+          <span class="exchange-amount">¥${fmt(e.amount)}</span>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function drawCharts(monthly) {
+  const labels = monthly.map(m => m.month?.slice(0, 3) || "");
+  const revenues = monthly.map(m => m.revenue || 0);
+  const profits = monthly.map(m => m.profit || 0);
+
+  new Chart(document.getElementById("chartRevenue"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [{ data: revenues, backgroundColor: "rgba(99,179,237,0.6)", borderRadius: 4, borderSkipped: false }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: "rgba(255,255,255,0.4)", font: { size: 11 } } },
+        y: { grid: { color: "rgba(255,255,255,0.06)" }, ticks: { color: "rgba(255,255,255,0.4)", font: { size: 11 }, callback: v => "₽" + fmt(v) } }
+      }
+    }
+  });
+
+  new Chart(document.getElementById("chartProfit"), {
+    type: "line",
+    data: {
+      labels,
+      datasets: [{ data: profits, borderColor: "#4ade80", backgroundColor: "rgba(74,222,128,0.1)", fill: true, tension: 0.4, pointRadius: 3, pointBackgroundColor: "#4ade80" }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: "rgba(255,255,255,0.4)", font: { size: 11 } } },
+        y: { grid: { color: "rgba(255,255,255,0.06)" }, ticks: { color: "rgba(255,255,255,0.4)", font: { size: 11 }, callback: v => "₽" + fmt(v) } }
+      }
+    }
+  });
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  render();
+  if (tab === "overview") drawCharts(data.monthly);
+}
+
+init();
+</script>
+</body>
+</html>
